@@ -46,16 +46,17 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y nasm pkg-config cmake libheif-dev libde265-dev libdav1d-dev \
-            libwebkit2gtk-4.1-dev libxdo-dev libssl-dev librsvg2-dev
+          sudo apt-get install -y nasm pkg-config cmake libheif-dev libheif-plugin-libde265 \
+            libde265-dev libdav1d-dev libwebkit2gtk-4.1-dev libxdo-dev libssl-dev librsvg2-dev
 
       - name: Install nasm (Windows)
         if: runner.os == 'Windows'
         run: choco install nasm -y
 
-      - name: Cache vcpkg packages (Windows)
+      - name: Restore vcpkg packages (Windows)
+        id: vcpkg-cache
         if: runner.os == 'Windows'
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: ${{ env.VCPKG_DEFAULT_BINARY_CACHE }}
           key: vcpkg-${{ hashFiles('.github/scripts/vcpkg-windows.ps1') }}
@@ -64,6 +65,14 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: .github/scripts/vcpkg-windows.ps1
+
+      # Saved right away, so a later failing step doesn't throw away ~12 minutes of building.
+      - name: Save vcpkg packages (Windows)
+        if: runner.os == 'Windows' && steps.vcpkg-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ env.VCPKG_DEFAULT_BINARY_CACHE }}
+          key: vcpkg-${{ hashFiles('.github/scripts/vcpkg-windows.ps1') }}
 
       # The Tauri crate embeds app/dist at compile time, so the frontend is built first.
       - name: Frontend (install, type-check, build)

@@ -88,7 +88,7 @@ input also needs `pkg-config`, `libheif` ≥ 1.17 and `dav1d` ≥ 1.3; macOS use
 # macOS
 brew install nasm
 # Ubuntu 24.04+
-sudo apt install build-essential nasm pkg-config libheif-dev libdav1d-dev
+sudo apt install build-essential nasm pkg-config libheif-dev libheif-plugin-libde265 libdav1d-dev
 
 cargo build --release -p compress-images   # CLI: target/release/compress-images
 cargo build --release -p compress-images --no-default-features   # CLI without HEIC/AVIF input

@@ -5,6 +5,7 @@
 
 #![cfg_attr(not(windows), allow(dead_code))]
 
+#[cfg(test)]
 use std::collections::BTreeMap;
 use std::io;
 use std::path::Path;
@@ -98,7 +99,9 @@ pub fn status(reg: &dyn Registry, exe: &Path) -> IntegrationStatus {
     }
 }
 
-/// NSIS macros for the installer: register on install, remove on uninstall.
+/// NSIS macros for the installer: register on install, remove on uninstall. Test-only: the
+/// result is committed as `windows/hooks.nsh`, which is what the installer uses.
+#[cfg(test)]
 pub fn nsis_hooks() -> String {
     // NSIS: `$\"` is a literal double quote; `$INSTDIR` is the install folder.
     let exe = r"$INSTDIR\compress-images-app.exe";
@@ -127,11 +130,13 @@ pub fn nsis_hooks() -> String {
 }
 
 /// In-memory registry for tests.
+#[cfg(test)]
 #[derive(Default, Debug)]
 pub struct FakeRegistry {
     pub keys: BTreeMap<String, BTreeMap<String, String>>,
 }
 
+#[cfg(test)]
 impl Registry for FakeRegistry {
     fn set(&mut self, key: &str, name: &str, value: &str) -> io::Result<()> {
         self.keys

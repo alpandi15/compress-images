@@ -53,7 +53,7 @@ cargo install tauri-cli --version "^2" --locked
 cargo install cargo-about --features cli --locked   # only to regenerate THIRD_PARTY_LICENSES.html
 ```
 
-Linux (Ubuntu 24.04+; older releases ship a too-old libheif/dav1d): `sudo apt install build-essential nasm pkg-config libheif-dev libdav1d-dev` plus Tauri's WebKitGTK deps (`libwebkit2gtk-4.1-dev libxdo-dev libssl-dev librsvg2-dev`). For the `heic-embedded` feature, also `cmake libde265-dev`.
+Linux (Ubuntu 24.04+; older releases ship a too-old libheif/dav1d): `sudo apt install build-essential nasm pkg-config libheif-dev libheif-plugin-libde265 libdav1d-dev` plus Tauri's WebKitGTK deps (`libwebkit2gtk-4.1-dev libxdo-dev libssl-dev librsvg2-dev`). For the `heic-embedded` feature, also `cmake libde265-dev`.
 Windows: MSVC Build Tools, `nasm`, `pkg-config`, and vcpkg with triplet `x64-windows-static-md` (`vcpkg install libheif dav1d`). See `.github/scripts/vcpkg-windows.ps1` for the environment variables.
 
 If `libheif`/`dav1d` are unavailable, build with `--no-default-features` (HEIC/AVIF decode disabled).
