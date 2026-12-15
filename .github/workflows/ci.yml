@@ -46,8 +46,8 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y nasm pkg-config cmake libheif-dev libheif-plugin-libde265 \
-            libde265-dev libdav1d-dev libwebkit2gtk-4.1-dev libxdo-dev libssl-dev librsvg2-dev
+          sudo apt-get install -y nasm pkg-config libheif-dev libheif-plugin-libde265 \
+            libdav1d-dev libwebkit2gtk-4.1-dev libxdo-dev libssl-dev librsvg2-dev
 
       - name: Install nasm (Windows)
         if: runner.os == 'Windows'
@@ -94,10 +94,27 @@ jobs:
       - name: Test without native codecs
         run: cargo test --workspace --no-default-features
 
-      # Release builds on Linux compile libheif in (see release.yml); test that variant too.
-      - name: Test with embedded libheif (Linux)
-        if: runner.os == 'Linux'
-        run: cargo test -p compress-core --features heic-embedded
+  # Release builds on Linux compile libheif in. This job has the same packages as release.yml:
+  # with libheif-dev installed, the embedded build would also pick up x265, aom and others.
+  linux-embedded:
+    name: Linux release codecs (heic-embedded)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y nasm pkg-config cmake libde265-dev libdav1d-dev
+      - run: cargo test -p compress-core --features heic-embedded
+      - run: cargo build -p compress-images --features heic-embedded
+      - name: Shared libraries
+        run: |
+          ldd target/debug/compress-images
+          if ldd target/debug/compress-images | grep -q libheif; then
+            echo "::error::links the system libheif"; exit 1
+          fi
+      - run: .github/scripts/smoke-test.sh target/debug/compress-images
 
   msrv:
     name: MSRV (core + CLI 1.88, app 1.90)

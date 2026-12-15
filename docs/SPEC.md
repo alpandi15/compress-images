@@ -418,7 +418,7 @@ ImageIO hands back pixels without applying `irot`/`imir`; the backend applies th
 
 ### 7.3 CI (GitHub Actions)
 
-- **`ci.yml`** (every push, PRs): matrix `macos-latest`, `windows-latest`, `ubuntu-24.04` → frontend check/build, `cargo fmt --check`, `cargo clippy -- -D warnings`, `cargo test --workspace`, a `--no-default-features` run, and on Linux a `heic-embedded` test run. Ubuntu 24.04 is the oldest release whose `libheif`/`dav1d` packages meet the minimum versions. An MSRV job checks core + CLI on 1.88 and the app on 1.90.
+- **`ci.yml`** (every push, PRs): matrix `macos-latest`, `windows-latest`, `ubuntu-24.04` → frontend check/build, `cargo fmt --check`, `cargo clippy -- -D warnings`, `cargo test --workspace`, and a `--no-default-features` run. A separate Linux job builds and smoke-tests `heic-embedded` with the same packages as the release. Ubuntu 24.04 is the oldest release whose `libheif`/`dav1d` packages meet the minimum versions. An MSRV job checks core + CLI on 1.88 and the app on 1.90.
 - **`release.yml`** (tag `v*`): checks that the tag matches the workspace version (a `-suffix` marks a pre-release) and that `THIRD_PARTY_LICENSES.html` is current, creates a **draft** GitHub Release, then builds on each OS with `pnpm tauri build` and uploads the artifacts in §7.2 plus CLI archives. Each job fails if a binary depends on a codec library it doesn't ship (Homebrew paths on macOS, codec DLLs on Windows, the system `libheif` on Linux).
 - Native codec libraries per platform:
   - **macOS:** none (ImageIO). Only `nasm` is installed.

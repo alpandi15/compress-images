@@ -61,31 +61,41 @@ impl QuickQueue {
     }
 
     pub fn push(&self, paths: Vec<PathBuf>, on_ready: impl FnOnce() + Send + 'static) {
-        if paths.is_empty() {
+        let Some(generation) = self.arrive(paths) else {
             return;
-        }
-        let generation = {
-            let Ok(mut s) = self.state.lock() else { return };
-            s.pending.extend(paths);
-            s.generation += 1;
-            s.generation
         };
         let this = self.clone();
         std::thread::spawn(move || {
             std::thread::sleep(this.delay);
-            let settled = {
-                let Ok(mut s) = this.state.lock() else { return };
-                if s.generation != generation {
-                    return; // a newer arrival restarted the window
-                }
-                let batch = std::mem::take(&mut s.pending);
-                s.ready.extend(batch);
-                true
-            };
-            if settled {
+            if this.settle(generation) {
                 on_ready();
             }
         });
+    }
+
+    /// Adds paths to the open window and returns the generation its timer must match.
+    fn arrive(&self, paths: Vec<PathBuf>) -> Option<u64> {
+        if paths.is_empty() {
+            return None;
+        }
+        let mut s = self.state.lock().ok()?;
+        s.pending.extend(paths);
+        s.generation += 1;
+        Some(s.generation)
+    }
+
+    /// Called when a timer expires: moves the pending paths to the ready batch, unless a newer
+    /// arrival has restarted the window.
+    fn settle(&self, generation: u64) -> bool {
+        let Ok(mut s) = self.state.lock() else {
+            return false;
+        };
+        if s.generation != generation {
+            return false;
+        }
+        let batch = std::mem::take(&mut s.pending);
+        s.ready.extend(batch);
+        true
     }
 
     /// Takes the settled batch (deduplicated, order kept), if any.
@@ -104,7 +114,6 @@ impl QuickQueue {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::{AtomicUsize, Ordering};
 
     #[test]
     fn parses_compress_flag() {
@@ -121,35 +130,41 @@ mod tests {
         );
     }
 
+    fn paths(names: &[&str]) -> Vec<PathBuf> {
+        names.iter().map(PathBuf::from).collect()
+    }
+
+    // The window logic is tested without timers: sleeping tests fail on slow CI machines.
     #[test]
     fn merges_arrivals_within_window_into_one_batch() {
-        let q = QuickQueue::new(Duration::from_millis(80));
-        let fired = Arc::new(AtomicUsize::new(0));
-        for p in ["a", "b", "c", "a"] {
-            let f = Arc::clone(&fired);
-            q.push(vec![PathBuf::from(p)], move || {
-                f.fetch_add(1, Ordering::SeqCst);
-            });
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        std::thread::sleep(Duration::from_millis(250));
-        assert_eq!(fired.load(Ordering::SeqCst), 1, "only the last timer fires");
-        assert_eq!(
-            q.take_ready(),
-            ["a", "b", "c"].map(PathBuf::from).to_vec(),
-            "deduplicated, order kept"
-        );
+        let q = QuickQueue::new(DEBOUNCE);
+        let timers: Vec<u64> = ["a", "b", "c", "a"]
+            .iter()
+            .map(|p| q.arrive(paths(&[p])).unwrap())
+            .collect();
+        let fired: Vec<bool> = timers.into_iter().map(|g| q.settle(g)).collect();
+        assert_eq!(fired, [false, false, false, true], "only the last fires");
+        assert_eq!(q.take_ready(), paths(&["a", "b", "c"]), "dedup, in order");
         assert!(q.take_ready().is_empty());
     }
 
     #[test]
     fn separate_bursts_make_separate_batches() {
-        let q = QuickQueue::new(Duration::from_millis(30));
-        q.push(vec![PathBuf::from("a")], || {});
-        std::thread::sleep(Duration::from_millis(120));
-        assert_eq!(q.take_ready(), vec![PathBuf::from("a")]);
-        q.push(vec![PathBuf::from("b")], || {});
-        std::thread::sleep(Duration::from_millis(120));
-        assert_eq!(q.take_ready(), vec![PathBuf::from("b")]);
+        let q = QuickQueue::new(DEBOUNCE);
+        for name in ["a", "b"] {
+            let timer = q.arrive(paths(&[name])).unwrap();
+            assert!(q.settle(timer));
+            assert_eq!(q.take_ready(), paths(&[name]));
+        }
+    }
+
+    #[test]
+    fn push_calls_back_once_the_batch_is_ready() {
+        let q = QuickQueue::new(Duration::from_millis(1));
+        let (tx, rx) = std::sync::mpsc::channel();
+        q.push(vec![], || panic!("nothing to do for an empty push"));
+        q.push(paths(&["a"]), move || tx.send(()).unwrap());
+        rx.recv_timeout(Duration::from_secs(30)).unwrap();
+        assert_eq!(q.take_ready(), paths(&["a"]));
     }
 }
