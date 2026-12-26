@@ -6,11 +6,11 @@ use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
-use anyhow::Result;
+use anyhow::{bail, Result};
 use clap::{Parser, ValueEnum};
 use compress_core::{
-    execute, plan, scan, Action, ConflictPolicy, Event, Options, Outcome, OutputFormat, Preset,
-    Quality, Resize, SkipReason, Summary,
+    execute, plan, scan, Action, ConflictPolicy, Event, Mode, Options, Outcome, OutputFormat,
+    Preset, Quality, Resize, SkipReason, Summary,
 };
 use serde_json::json;
 
@@ -37,7 +37,11 @@ struct Cli {
     #[arg(required = true, value_name = "PATH")]
     paths: Vec<PathBuf>,
 
-    /// Compression quality, 1 (smallest) to 100 (best)
+    /// What to do: compress, resize, or both (resizing needs --max-width/--max-height)
+    #[arg(short, long, value_enum, default_value_t = ModeArg::Both)]
+    mode: ModeArg,
+
+    /// Compression quality, 1 (smallest) to 100 (best); ignored with --mode resize
     #[arg(short, long, default_value_t = 70, value_parser = clap::value_parser!(u8).range(1..=100))]
     quality: u8,
 
@@ -95,6 +99,13 @@ struct Cli {
 }
 
 #[derive(ValueEnum, Clone, Copy, Debug)]
+enum ModeArg {
+    Both,
+    Compress,
+    Resize,
+}
+
+#[derive(ValueEnum, Clone, Copy, Debug)]
 enum PresetArg {
     Light,
     Balanced,
@@ -126,7 +137,23 @@ impl Cli {
             Some(PresetArg::Aggressive) => Preset::Aggressive.quality(),
             None => Quality::new(self.quality)?,
         };
+        let resize = Resize {
+            max_width: self.max_width,
+            max_height: self.max_height,
+        };
+        let mode = match self.mode {
+            ModeArg::Both => Mode::Both,
+            ModeArg::Compress => Mode::Compress,
+            ModeArg::Resize => Mode::Resize,
+        };
+        if mode == Mode::Resize && resize.is_noop() {
+            bail!("--mode resize needs --max-width and/or --max-height");
+        }
+        if mode == Mode::Compress && !resize.is_noop() {
+            bail!("--mode compress can't be combined with --max-width/--max-height");
+        }
         let opts = Options {
+            mode,
             quality,
             output_format: match self.format {
                 FormatArg::Same => OutputFormat::Same,
@@ -136,10 +163,7 @@ impl Cli {
                 FormatArg::Avif => OutputFormat::Avif,
             },
             recursive: !self.no_recursive,
-            resize: Resize {
-                max_width: self.max_width,
-                max_height: self.max_height,
-            },
+            resize,
             keep_metadata: self.keep_metadata,
             out_dir_name: self.out_dir_name.clone(),
             on_conflict: match self.on_conflict {
@@ -291,6 +315,13 @@ impl Printer {
 
     fn header(&self, count: usize, opts: &Options) {
         let noun = if count == 1 { "image" } else { "images" };
+        if opts.mode == Mode::Resize {
+            println!(
+                "Resizing {count} {noun} (output folder \"{}\")",
+                opts.out_dir_name
+            );
+            return;
+        }
         println!(
             "Compressing {count} {noun} (quality {}, output folder \"{}\")",
             opts.quality.get(),
@@ -327,7 +358,7 @@ impl Printer {
         }
         if !self.json {
             let n = plan.encode_count();
-            println!("Dry run: {n} image(s) would be compressed. Nothing was written.");
+            println!("Dry run: {n} image(s) would be processed. Nothing was written.");
         }
     }
 
@@ -355,14 +386,18 @@ impl Printer {
                 before,
                 after,
                 larger_than_source,
+                resized,
             } => {
+                let dims = resized.map_or_else(String::new, |r| {
+                    format!("  {}×{} → {}×{}", r.from.0, r.from.1, r.to.0, r.to.1)
+                });
                 let warn = if *larger_than_source {
                     "  (larger than source)"
                 } else {
                     ""
                 };
                 format!(
-                    "  ✓ {src} → {}  {} → {}  ({}){warn}",
+                    "  ✓ {src} → {}{dims}  {} → {}  ({}){warn}",
                     dest.map(|d| self.show(d)).unwrap_or_default(),
                     human(*before),
                     human(*after),
@@ -370,7 +405,7 @@ impl Printer {
                 )
             }
             Outcome::KeptOriginal { size } => format!(
-                "  = {src} → {}  {}  (already optimal, original copied)",
+                "  = {src} → {}  {}  (no change needed, original copied)",
                 dest.map(|d| self.show(d)).unwrap_or_default(),
                 human(*size)
             ),
@@ -388,7 +423,7 @@ impl Printer {
 
     fn summary(&self, s: &Summary) {
         let secs = s.elapsed_ms as f64 / 1000.0;
-        let mut parts = vec![format!("{} compressed", s.compressed)];
+        let mut parts = vec![format!("{} processed", s.compressed)];
         if s.kept_original > 0 {
             parts.push(format!("{} kept", s.kept_original));
         }

@@ -198,7 +198,7 @@ pub fn path_in(config_dir: PathBuf) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use compress_core::{OutputFormat, Quality, Resize};
+    use compress_core::{Mode, OutputFormat, Quality, Resize};
 
     #[test]
     fn missing_file_gives_defaults() {
@@ -214,6 +214,7 @@ mod tests {
         let path = dir.path().join("sub/config.toml");
         let s = Settings {
             options: Options {
+                mode: Mode::Resize,
                 quality: Quality::new(42).unwrap(),
                 output_format: OutputFormat::Webp,
                 recursive: false,

@@ -158,6 +158,30 @@ fn preset_and_format_flags() {
 }
 
 #[test]
+fn resize_mode() {
+    let ws = workspace();
+    let photo = ws.path().join("photo.jpg");
+    bin()
+        .args(["--mode", "resize", "--max-width", "100"])
+        .arg(&photo)
+        .assert()
+        .code(0)
+        .stdout(predicate::str::contains("200×150 → 100×75"));
+    assert_eq!(
+        image_dims(&ws.path().join("compressed/photo.jpg")),
+        (100, 75)
+    );
+
+    // Contradictory or incomplete combinations are usage errors.
+    bin().args(["-m", "resize"]).arg(&photo).assert().code(2);
+    bin()
+        .args(["-m", "compress", "--max-width", "100"])
+        .arg(&photo)
+        .assert()
+        .code(2);
+}
+
+#[test]
 fn skip_policy_leaves_existing_output() {
     let ws = workspace();
     fs::create_dir_all(ws.path().join("compressed")).unwrap();

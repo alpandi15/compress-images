@@ -53,7 +53,7 @@ app, the Settings card shows **Reinstall** to point the menu at the new location
 - **Formats:** JPEG, PNG, WebP, AVIF, TIFF, BMP and HEIC/HEIF (iPhone photos). Detection goes by file content, not extension.
 - **Quality 1–100** or presets: `light` (85), `balanced` (70, default), `aggressive` (50).
 - **Convert** everything to JPEG, PNG, WebP or AVIF.
-- **Resize** to a maximum width/height (never upscales).
+- **Compress, resize, or both** in one go. Resize to a maximum width/height (proportions kept, never upscales), for all files or, in the desktop app, per file.
 - **Safe:** atomic writes, and an output is never larger than its source when the format stays the same.
 - Strips Exif/GPS by default, while keeping the color profile and correct rotation.
 
@@ -63,7 +63,8 @@ app, the Settings card shows **Reinstall** to point the menu at the new location
 compress-images ~/Pictures/Holiday                # whole folder (recursive)
 compress-images photo.jpg scan.png                # individual files
 compress-images -p aggressive -f webp ./shots     # preset + convert to WebP
-compress-images --max-width 1920 ./camera         # downscale large photos
+compress-images --max-width 1920 ./camera         # compress + downscale large photos
+compress-images -m resize --max-width 1920 ./camera   # resize only, near-original quality
 compress-images --dry-run ./folder                # preview, write nothing
 compress-images --help                            # all options
 ```

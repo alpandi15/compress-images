@@ -7,7 +7,8 @@ use std::sync::atomic::AtomicBool;
 use std::sync::Mutex;
 
 use compress_core::{
-    execute, plan, scan, Event, Options, Outcome, OutputFormat, Resize, SkipReason, Summary,
+    execute, plan, resolve_overrides, scan, Event, Mode, Options, Outcome, OutputFormat, Quality,
+    Resize, ResizeOverride, Resized, SkipReason, Summary,
 };
 use image::GenericImageView;
 use tempfile::TempDir;
@@ -80,10 +81,21 @@ fn run(root: &Path, inputs: &[PathBuf], opts: &Options) -> Run {
 }
 
 fn run_with_cancel(root: &Path, inputs: &[PathBuf], opts: &Options, cancelled: bool) -> Run {
+    run_full(root, inputs, opts, &[], cancelled)
+}
+
+fn run_full(
+    root: &Path,
+    inputs: &[PathBuf],
+    opts: &Options,
+    overrides: &[ResizeOverride],
+    cancelled: bool,
+) -> Run {
     opts.validate().unwrap();
     let report = scan(inputs, opts);
     assert!(report.errors.is_empty(), "scan errors: {:?}", report.errors);
-    let plan = plan(report.files, opts, &|p| p.exists());
+    let mut plan = plan(report.files, opts, &|p| p.exists());
+    plan.apply_resize_overrides(&resolve_overrides(overrides), opts);
     let root = dunce::canonicalize(root).unwrap();
     let rel = |p: &Path| {
         p.strip_prefix(&root)
@@ -336,6 +348,92 @@ fn resize_downscales_and_keeps_aspect() {
     run(root, &[root.join("photo.jpg")], &opts);
     let img = image::open(root.join("compressed/photo.jpg")).unwrap();
     assert_eq!(img.dimensions(), (100, 75));
+}
+
+fn max_width(w: u32) -> Resize {
+    Resize {
+        max_width: Some(w),
+        max_height: None,
+    }
+}
+
+#[test]
+fn resize_only_ignores_quality_and_copies_files_that_fit() {
+    let ws = workspace();
+    let root = ws.path();
+    let before = snapshot(root, false);
+    let opts = |mode, w| Options {
+        mode,
+        quality: Quality::new(1).unwrap(),
+        resize: max_width(w),
+        ..Options::default()
+    };
+    let inputs = [root.join("photo.jpg"), root.join("photo.png")];
+
+    // 100 px: downscaled at high quality, so far bigger than the same resize at quality 1.
+    let r = run(root, &inputs, &opts(Mode::Resize, 100));
+    for (src, o) in &r.done {
+        assert!(
+            matches!(
+                o.1,
+                Outcome::Compressed {
+                    resized: Some(Resized {
+                        from: (200, 150),
+                        to: (100, 75)
+                    }),
+                    ..
+                }
+            ),
+            "{src}: {o:?}"
+        );
+    }
+    let resize_only = fs::read(root.join("compressed/photo.jpg")).unwrap().len();
+    run(root, &inputs, &opts(Mode::Both, 100));
+    let both = fs::read(root.join("compressed/photo.jpg")).unwrap().len();
+    assert!(resize_only > 2 * both, "{resize_only} vs {both}");
+
+    // Already fits: byte-identical copy.
+    let r = run(root, &inputs, &opts(Mode::Resize, 5000));
+    assert_eq!(r.summary.kept_original, 2);
+    assert_eq!(
+        fs::read(root.join("compressed/photo.jpg")).unwrap(),
+        before[Path::new("photo.jpg")]
+    );
+    assert_eq!(snapshot(root, false), before, "originals untouched");
+}
+
+#[test]
+fn compress_only_ignores_bounds() {
+    let ws = workspace();
+    let root = ws.path();
+    let opts = Options {
+        mode: Mode::Compress,
+        resize: max_width(10),
+        ..Options::default()
+    };
+    run(root, &[root.join("photo.jpg")], &opts);
+    let img = image::open(root.join("compressed/photo.jpg")).unwrap();
+    assert_eq!(img.dimensions(), (200, 150));
+}
+
+#[test]
+fn per_file_resize_overrides_job_bounds() {
+    let ws = workspace();
+    let root = ws.path();
+    let opts = Options {
+        resize: max_width(100),
+        ..Options::default()
+    };
+    // Non-canonical on purpose: overrides come straight from the UI.
+    let overrides = [ResizeOverride {
+        path: root.join("sub/../photo.png"),
+        resize: max_width(40),
+    }];
+    let r = run_full(root, &[root.to_path_buf()], &opts, &overrides, false);
+    assert_eq!(r.summary.failed, 0);
+    let dims = |f: &str| image::open(root.join(f)).unwrap().dimensions();
+    assert_eq!(dims("compressed/photo.png"), (40, 30));
+    assert_eq!(dims("compressed/photo.jpg"), (100, 75));
 }
 
 #[test]

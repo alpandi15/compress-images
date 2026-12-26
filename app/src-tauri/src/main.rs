@@ -11,7 +11,7 @@ mod settings;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use compress_core::Options;
+use compress_core::{Options, ResizeOverride};
 use settings::Settings;
 use tauri::{AppHandle, Emitter, Manager, RunEvent, State, WebviewUrl, WebviewWindowBuilder};
 
@@ -200,8 +200,15 @@ fn start_job(
     jobs: State<'_, JobManager>,
     paths: Vec<PathBuf>,
     options: Options,
+    resize_overrides: Vec<ResizeOverride>,
 ) -> Result<(), String> {
-    jobs.start(app.clone(), window.label().to_owned(), paths, options)
+    jobs.start(
+        app.clone(),
+        window.label().to_owned(),
+        paths,
+        options,
+        resize_overrides,
+    )
 }
 
 #[tauri::command]

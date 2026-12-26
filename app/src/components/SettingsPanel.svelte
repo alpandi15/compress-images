@@ -1,10 +1,20 @@
 <script lang="ts">
-  import type { ConflictPolicy, Language, OutputFormat, PresetChoice } from "../lib/api";
+  import {
+    hasBounds,
+    parsePixels,
+    type ConflictPolicy,
+    type Language,
+    type Mode,
+    type OutputFormat,
+    type PresetChoice,
+  } from "../lib/api";
   import { t, type MessageKey } from "../lib/i18n.svelte";
   import { settings } from "../lib/settings.svelte";
   import IntegrationCard from "./IntegrationCard.svelte";
 
-  let { disabled = false }: { disabled?: boolean } = $props();
+  let { disabled = false, needsSize = false }: { disabled?: boolean; needsSize?: boolean } = $props();
+
+  const modes: Mode[] = ["compress", "resize", "both"];
 
   const presets: PresetChoice[] = ["light", "balanced", "aggressive", "custom"];
   const formats: OutputFormat[] = ["same", "jpeg", "png", "webp", "avif"];
@@ -26,9 +36,7 @@
 
   function sizeInput(e: Event, key: "max_width" | "max_height") {
     if (!s) return;
-    const raw = (e.currentTarget as HTMLInputElement).value.trim();
-    const n = Number.parseInt(raw, 10);
-    s.options.resize[key] = raw === "" || Number.isNaN(n) ? null : n;
+    s.options.resize[key] = parsePixels((e.currentTarget as HTMLInputElement).value);
     settings.changed();
   }
 </script>
@@ -39,31 +47,51 @@
 
     <fieldset {disabled}>
       <div class="field">
-        <div class="label-row">
-          <span class="label">{t("settings.quality")}</span>
-          <span class="value">{s.options.quality}</span>
-        </div>
-        <div class="segmented" role="radiogroup" aria-label={t("settings.quality")}>
-          {#each presets as p (p)}
+        <span class="label">{t("settings.mode")}</span>
+        <div class="segmented three" role="radiogroup" aria-label={t("settings.mode")}>
+          {#each modes as m (m)}
             <button
               type="button"
               role="radio"
-              aria-checked={s.preset === p}
-              class:active={s.preset === p}
-              onclick={() => settings.setPreset(p)}>{t(presetKey(p))}</button
+              aria-checked={s.options.mode === m}
+              class:active={s.options.mode === m}
+              onclick={() => settings.setMode(m)}>{t(`settings.mode.${m}`)}</button
             >
           {/each}
         </div>
-        <input
-          type="range"
-          min="1"
-          max="100"
-          value={s.options.quality}
-          aria-label={t("settings.quality")}
-          oninput={(e) => settings.setQuality(Number(e.currentTarget.value))}
-        />
-        <span class="hint">{t("settings.qualityHint")}</span>
+        {#if s.options.mode === "resize"}
+          <span class="hint">{t("settings.mode.resizeHint")}</span>
+        {/if}
       </div>
+
+      {#if s.options.mode !== "resize"}
+        <div class="field">
+          <div class="label-row">
+            <span class="label">{t("settings.quality")}</span>
+            <span class="value">{s.options.quality}</span>
+          </div>
+          <div class="segmented" role="radiogroup" aria-label={t("settings.quality")}>
+            {#each presets as p (p)}
+              <button
+                type="button"
+                role="radio"
+                aria-checked={s.preset === p}
+                class:active={s.preset === p}
+                onclick={() => settings.setPreset(p)}>{t(presetKey(p))}</button
+              >
+            {/each}
+          </div>
+          <input
+            type="range"
+            min="1"
+            max="100"
+            value={s.options.quality}
+            aria-label={t("settings.quality")}
+            oninput={(e) => settings.setQuality(Number(e.currentTarget.value))}
+          />
+          <span class="hint">{t("settings.qualityHint")}</span>
+        </div>
+      {/if}
 
       <label class="field">
         <span class="label">{t("settings.format")}</span>
@@ -74,33 +102,39 @@
         </select>
       </label>
 
-      <div class="field">
-        <span class="label">{t("settings.resize")}</span>
-        <div class="pair">
-          <input
-            type="number"
-            min="1"
-            placeholder={t("settings.width")}
-            aria-label={t("settings.width")}
-            aria-invalid={settings.invalid === "resize"}
-            value={s.options.resize.max_width ?? ""}
-            oninput={(e) => sizeInput(e, "max_width")}
-          />
-          <span class="muted">×</span>
-          <input
-            type="number"
-            min="1"
-            placeholder={t("settings.height")}
-            aria-label={t("settings.height")}
-            aria-invalid={settings.invalid === "resize"}
-            value={s.options.resize.max_height ?? ""}
-            oninput={(e) => sizeInput(e, "max_height")}
-          />
+      {#if s.options.mode !== "compress"}
+        <div class="field">
+          <span class="label">{t("settings.resize")}</span>
+          <div class="pair">
+            <input
+              type="number"
+              min="1"
+              placeholder={t("settings.width")}
+              aria-label={t("settings.width")}
+              aria-invalid={settings.invalid === "resize"}
+              value={s.options.resize.max_width ?? ""}
+              oninput={(e) => sizeInput(e, "max_width")}
+            />
+            <span class="muted">×</span>
+            <input
+              type="number"
+              min="1"
+              placeholder={t("settings.height")}
+              aria-label={t("settings.height")}
+              aria-invalid={settings.invalid === "resize"}
+              value={s.options.resize.max_height ?? ""}
+              oninput={(e) => sizeInput(e, "max_height")}
+            />
+          </div>
+          {#if settings.invalid === "resize"}
+            <span class="error">{t("settings.invalid.resize")}</span>
+          {:else if needsSize && !hasBounds(s.options.resize)}
+            <span class="error">{t("settings.resizeNeeded")}</span>
+          {:else}
+            <span class="hint">{t("settings.resizeHint")}</span>
+          {/if}
         </div>
-        {#if settings.invalid === "resize"}
-          <span class="error">{t("settings.invalid.resize")}</span>
-        {/if}
-      </div>
+      {/if}
 
       <label class="check">
         <input type="checkbox" bind:checked={s.options.recursive} onchange={() => settings.changed()} />
@@ -218,6 +252,10 @@
     border-radius: 9px;
     padding: 3px;
     gap: 2px;
+  }
+
+  .segmented.three {
+    grid-template-columns: repeat(3, 1fr);
   }
 
   .segmented button {

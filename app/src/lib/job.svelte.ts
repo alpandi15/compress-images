@@ -2,7 +2,7 @@
 
 import type { UnlistenFn } from "@tauri-apps/api/event";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
-import { api, JOB_EVENT, type JobMessage, type Options, type Outcome, type SkipReason, type Summary } from "./api";
+import { api, JOB_EVENT, type JobMessage, type Options, type Outcome, type ResizeOverride, type SkipReason, type Summary } from "./api";
 
 export type RowState =
   | { kind: "pending" }
@@ -53,7 +53,7 @@ export class Job {
 
   #unlisten: UnlistenFn | null = null;
 
-  async start(paths: string[], options: Options): Promise<boolean> {
+  async start(paths: string[], options: Options, resizeOverrides: ResizeOverride[] = []): Promise<boolean> {
     if (this.phase === "running") return false;
     await this.#listen();
     this.rows = [];
@@ -63,7 +63,7 @@ export class Job {
     this.startError = null;
     this.phase = "running";
     try {
-      await api.startJob(paths, options);
+      await api.startJob(paths, options, resizeOverrides);
       return true;
     } catch (e) {
       this.phase = "idle";

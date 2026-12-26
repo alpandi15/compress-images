@@ -8,7 +8,7 @@ use walkdir::WalkDir;
 
 use crate::detect::{sniff_file, ImageKind};
 use crate::event::SkipReason;
-use crate::options::Options;
+use crate::options::{Options, ResizeOverride};
 
 /// A regular file found while scanning, with the root its output is relative to.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -36,6 +36,20 @@ pub struct InputError {
 pub struct ScanReport {
     pub files: Vec<Discovered>,
     pub errors: Vec<InputError>,
+}
+
+/// Rewrites override paths to the canonical form [`scan`] reports, so they can be matched
+/// against plan items. Paths that can't be resolved are dropped: `scan` reports those inputs.
+pub fn resolve_overrides(overrides: &[ResizeOverride]) -> Vec<ResizeOverride> {
+    overrides
+        .iter()
+        .filter_map(|o| {
+            Some(ResizeOverride {
+                path: dunce::canonicalize(&o.path).ok()?,
+                resize: o.resize,
+            })
+        })
+        .collect()
 }
 
 /// Scans `inputs`. Never fails as a whole: unreadable inputs are reported in `errors`.

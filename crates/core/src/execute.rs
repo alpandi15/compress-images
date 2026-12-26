@@ -14,8 +14,8 @@ use crate::decode::decode;
 use crate::detect::{unsupported_variant, ImageKind};
 use crate::encode::{encode, EncodeParams};
 use crate::error::{CoreError, Result};
-use crate::event::{Event, Outcome, SkipReason, Summary};
-use crate::options::Options;
+use crate::event::{Event, Outcome, Resized, SkipReason, Summary};
+use crate::options::{Mode, Options};
 use crate::plan::{Action, Plan, PlanItem};
 use crate::transform;
 
@@ -119,13 +119,30 @@ fn process(item: &PlanItem, opts: &Options, cancel: &AtomicBool) -> Result<Outco
     }
 
     let decoded = decode(input_kind, &data)?;
-    let resized = transform::resize(&decoded.image, &opts.resize)?;
-    let was_resized = resized.is_some();
+    let resized = transform::resize(&decoded.image, &item.resize)?;
+    let dimensions = resized.as_ref().map(|r| Resized {
+        from: (decoded.image.width(), decoded.image.height()),
+        to: (r.width(), r.height()),
+    });
+    let before = data.len() as u64;
+
+    // Resize-only: re-encoding a file that already fits would only lose quality.
+    if opts.mode == Mode::Resize && dimensions.is_none() && input_kind == output_kind {
+        if cancel.load(Ordering::Relaxed) {
+            return Ok(Outcome::Skipped {
+                reason: SkipReason::Cancelled,
+            });
+        }
+        write_atomic(dest, &data)?;
+        return Ok(Outcome::KeptOriginal { size: before });
+    }
+
     let image = resized.as_ref().unwrap_or(&decoded.image);
 
     let params = EncodeParams::new(
         opts,
         input_kind,
+        output_kind,
         decoded.icc.as_deref(),
         decoded.exif.as_deref(),
     );
@@ -137,11 +154,10 @@ fn process(item: &PlanItem, opts: &Options, cancel: &AtomicBool) -> Result<Outco
         });
     }
 
-    let before = data.len() as u64;
     if keep_original(
         input_kind,
         output_kind,
-        was_resized,
+        dimensions.is_some(),
         encoded.len(),
         data.len(),
     ) {
@@ -155,6 +171,7 @@ fn process(item: &PlanItem, opts: &Options, cancel: &AtomicBool) -> Result<Outco
         before,
         after,
         larger_than_source: after > before,
+        resized: dimensions,
     })
 }
 

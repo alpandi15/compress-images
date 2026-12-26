@@ -24,6 +24,7 @@
               icon: "✓",
               tone: o.larger_than_source ? "warning" : "success",
               detail:
+                (o.resized ? `${o.resized.from.join("×")} → ${o.resized.to.join("×")} · ` : "") +
                 `${humanBytes(o.before)} → ${humanBytes(o.after)} (${percentChange(o.before, o.after)})` +
                 (o.larger_than_source ? ` · ${t("status.larger")}` : ""),
             };
@@ -85,7 +86,7 @@
   .detail {
     color: var(--muted);
     font-variant-numeric: tabular-nums;
-    max-width: 320px;
+    max-width: 400px;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;

@@ -31,8 +31,10 @@ mod transform;
 
 pub use detect::ImageKind;
 pub use error::CoreError;
-pub use event::{Event, Outcome, SkipReason, Summary};
+pub use event::{Event, Outcome, Resized, SkipReason, Summary};
 pub use execute::execute;
-pub use options::{ConflictPolicy, Options, OutputFormat, Preset, Quality, Resize};
+pub use options::{
+    ConflictPolicy, Mode, Options, OutputFormat, Preset, Quality, Resize, ResizeOverride,
+};
 pub use plan::{plan, Action, Plan, PlanItem};
-pub use scan::{scan, Discovered, InputError, ScanReport};
+pub use scan::{resolve_overrides, scan, Discovered, InputError, ScanReport};

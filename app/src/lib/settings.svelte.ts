@@ -1,6 +1,6 @@
 // Settings loaded from Rust, auto-saved (debounced) whenever the UI changes them.
 
-import { api, PRESET_QUALITY, validateOptions, type Preset, type PresetChoice, type Settings } from "./api";
+import { api, PRESET_QUALITY, validateOptions, validBounds, type Mode, type Preset, type PresetChoice, type Settings } from "./api";
 import { setLanguage } from "./i18n.svelte";
 
 const SAVE_DELAY_MS = 400;
@@ -23,6 +23,15 @@ class SettingsStore {
     if (!this.value) return;
     this.value.preset = preset;
     if (preset !== "custom") this.value.options.quality = PRESET_QUALITY[preset];
+    this.changed();
+  }
+
+  setMode(mode: Mode): void {
+    if (!this.value) return;
+    const o = this.value.options;
+    o.mode = mode;
+    // The size fields are hidden in this mode, so an invalid value could not be corrected.
+    if (mode === "compress" && !validBounds(o.resize)) o.resize = {};
     this.changed();
   }
 

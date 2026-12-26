@@ -1,5 +1,8 @@
+use std::path::PathBuf;
+
 use serde::{Deserialize, Serialize};
 
+use crate::detect::ImageKind;
 use crate::error::{CoreError, Result};
 
 /// Compression quality, always within `1..=100`.
@@ -78,6 +81,22 @@ pub enum OutputFormat {
     Avif,
 }
 
+/// What a job does to each image (SPEC §3.7).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Mode {
+    /// Compress, and downscale when bounds are set.
+    #[default]
+    Both,
+    /// Compress only; resize bounds are ignored.
+    Compress,
+    /// Downscale only, at near-lossless quality; the quality setting is ignored.
+    Resize,
+}
+
+/// Lossy quality for [`Mode::Resize`]: visually lossless, without the size explosion of 100.
+const RESIZE_ONLY_QUALITY: u8 = 95;
+
 /// What to do when the destination file already exists on disk.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -98,6 +117,16 @@ pub struct Resize {
 impl Resize {
     pub fn is_noop(&self) -> bool {
         self.max_width.is_none() && self.max_height.is_none()
+    }
+
+    /// Bounds of zero pixels are meaningless; unset ones are fine.
+    pub fn validate(&self) -> Result<()> {
+        if self.max_width == Some(0) || self.max_height == Some(0) {
+            return Err(CoreError::InvalidOption(
+                "resize bounds must be at least 1 pixel".into(),
+            ));
+        }
+        Ok(())
     }
 
     /// Target dimensions for an image of `w`×`h`, or `None` if it already fits.
@@ -121,10 +150,19 @@ impl Resize {
     }
 }
 
+/// Resize bounds for one file, or for everything inside one folder. They replace the job-wide
+/// bounds entirely (SPEC §3.7).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResizeOverride {
+    pub path: PathBuf,
+    pub resize: Resize,
+}
+
 /// All settings for a compression job (SPEC §6.3).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Options {
+    pub mode: Mode,
     pub quality: Quality,
     pub output_format: OutputFormat,
     pub recursive: bool,
@@ -143,6 +181,7 @@ pub const DEFAULT_OUT_DIR_NAME: &str = "compressed";
 impl Default for Options {
     fn default() -> Self {
         Self {
+            mode: Mode::default(),
             quality: Quality::default(),
             output_format: OutputFormat::Same,
             recursive: true,
@@ -157,6 +196,16 @@ impl Default for Options {
 }
 
 impl Options {
+    /// Encoder quality for `output` under the current mode.
+    pub(crate) fn encode_quality(&self, output: ImageKind) -> u8 {
+        match (self.mode, output) {
+            // Below 100 PNG would be reduced to a palette, which is compression.
+            (Mode::Resize, ImageKind::Png) => Quality::MAX,
+            (Mode::Resize, _) => RESIZE_ONLY_QUALITY,
+            _ => self.quality.get(),
+        }
+    }
+
     /// Checks invariants that the type system can't express.
     pub fn validate(&self) -> Result<()> {
         let name = self.out_dir_name.as_str();
@@ -176,11 +225,7 @@ impl Options {
                 self.avif_speed
             )));
         }
-        if self.resize.max_width == Some(0) || self.resize.max_height == Some(0) {
-            return Err(CoreError::InvalidOption(
-                "resize bounds must be at least 1 pixel".into(),
-            ));
-        }
+        self.resize.validate()?;
         if self.jobs == Some(0) {
             return Err(CoreError::InvalidOption("jobs must be at least 1".into()));
         }
@@ -224,6 +269,20 @@ mod tests {
         assert_eq!(r.target_size(400, 200), Some((100, 50)));
         assert_eq!(r.target_size(200, 400), Some((50, 100)));
         assert_eq!(Resize::default().target_size(10, 10), None);
+    }
+
+    #[test]
+    fn resize_only_ignores_quality_setting() {
+        let mut o = Options {
+            quality: Quality::new(10).unwrap(),
+            ..Options::default()
+        };
+        assert_eq!(o.encode_quality(ImageKind::Jpeg), 10);
+        o.mode = Mode::Compress;
+        assert_eq!(o.encode_quality(ImageKind::Png), 10);
+        o.mode = Mode::Resize;
+        assert_eq!(o.encode_quality(ImageKind::Jpeg), 95);
+        assert_eq!(o.encode_quality(ImageKind::Png), 100, "lossless");
     }
 
     #[test]

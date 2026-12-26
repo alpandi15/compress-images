@@ -28,11 +28,12 @@ impl<'a> EncodeParams<'a> {
     pub fn new(
         opts: &Options,
         input_kind: ImageKind,
+        output_kind: ImageKind,
         icc: Option<&'a [u8]>,
         exif: Option<&'a [u8]>,
     ) -> Self {
         Self {
-            quality: opts.quality.get(),
+            quality: opts.encode_quality(output_kind),
             input_kind,
             icc,
             exif: if opts.keep_metadata { exif } else { None },

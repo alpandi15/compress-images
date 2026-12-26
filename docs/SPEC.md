@@ -128,9 +128,20 @@ User-selectable `output_format`: `same` (default) · `jpg` · `png` · `webp` ·
 - If the output format **equals** the input format, the image was **not resized**, and the encoded result is **≥ the original size**, copy the original bytes instead and report `KeptOriginal`. (A resized image is always kept: the user explicitly asked for smaller dimensions.)
 - If the format **changed** (explicit conversion or BMP/HEIC default mapping), keep the converted output even if larger, and report it with a `larger_than_source` warning.
 
-### 3.7 Resize (optional)
+### 3.7 Mode and resize
+
+`mode` selects what a job does:
+
+| Mode | Behavior |
+|---|---|
+| `both` (default) | Compress at the chosen quality, and downscale if bounds are set. |
+| `compress` | Compress only. All resize bounds are ignored. |
+| `resize` | Downscale only. The quality setting is ignored: lossy formats are encoded at quality 95, PNG losslessly. A file that already fits and keeps its format is **copied unchanged** (`KeptOriginal`). Converted files are always encoded. |
 
 - `max_width` and/or `max_height` in pixels; unset = no resize.
+- **Per-file bounds:** a job may carry overrides (path → bounds). An override replaces the job-wide bounds entirely (both axes), and on a folder it covers everything inside; the most specific path wins. Overrides belong to one job and are never saved.
+- In `resize` mode at least one bound (job-wide or override) is required to start a job. Files without any bound are copied, or only converted.
+- The dimensions before and after are reported for every downscaled file.
 - Aspect ratio preserved; **never upscale**.
 - Filter: Lanczos3 (`fast_image_resize`).
 - Applied after orientation correction, before encoding.
@@ -162,8 +173,8 @@ Every planned file ends in exactly one state:
 
 | Status | Meaning | Counts as error |
 |---|---|---|
-| `Compressed { before, after }` | Written successfully. | No |
-| `KeptOriginal { size }` | Re-encode was not smaller; original copied. | No |
+| `Compressed { before, after, resized }` | Written successfully (in any mode); `resized` holds the old and new dimensions if downscaled. | No |
+| `KeptOriginal { size }` | Re-encode was not smaller, or nothing to do in `resize` mode; original copied. | No |
 | `Skipped { reason }` | `unsupported`, `animated`, `multi_page`, `exists`, `cancelled`. | No |
 | `Failed { error }` | Decode/encode/IO error. | **Yes** |
 
@@ -184,7 +195,8 @@ A per-file failure **never aborts the job**. The job summary reports totals: fil
 compress-images [OPTIONS] <PATH>...
 
 Options:
-  -q, --quality <1-100>          Compression quality [default: 70]
+  -m, --mode <MODE>              both | compress | resize [default: both]
+  -q, --quality <1-100>          Compression quality [default: 70]; ignored with --mode resize
   -p, --preset <PRESET>          light | balanced | aggressive (overrides --quality)
   -f, --format <FORMAT>          same | jpg | png | webp | avif [default: same]
       --no-recursive             Do not descend into subfolders
@@ -201,6 +213,8 @@ Options:
   -h, --help / -V, --version
 ```
 
+`--mode resize` without `--max-width`/`--max-height`, and `--mode compress` with either of them, are usage errors. Per-file bounds are GUI-only; on the command line, run once per size.
+
 **Exit codes:** `0` all files succeeded (no `Failed`) · `1` at least one `Failed`, or some inputs could not be read · `2` usage/argument error · `3` fatal (e.g. none of the inputs exist) · `130` cancelled with Ctrl+C.
 
 Human output lists each processed file with sizes; unsupported (non-image) files are listed only with `--verbose`. `--json` prints one event object per line (`started`, `file_started`, `file_done`, `finished`, plus `input_error`; `planned` in dry-run mode).
@@ -208,8 +222,9 @@ Human output lists each processed file with sizes; unsupported (non-image) files
 ### 4.2 Desktop GUI (Tauri)
 
 - Drag & drop files/folders onto the window, or use "Add files" / "Add folder" pickers.
-- Settings panel: preset + quality slider, output format, recursive toggle, resize, keep metadata, output folder name, conflict policy.
-- Progress: overall bar, per-file list with status and size savings, cancel button.
+- Settings panel: action (compress / resize / both; fields that don't apply are hidden), preset + quality slider, output format, recursive toggle, resize, keep metadata, output folder name, conflict policy.
+- Each selected file or folder has its own optional max width/height (§3.7), hidden in `compress` mode. Empty = the size from the settings panel.
+- Progress: overall bar, per-file list with status, size savings and old → new dimensions, cancel button.
 - Result summary: `N files · 48.3 MB → 12.1 MB (−75 %)` with an **Open output folder** button.
 - Settings tab "Integrations": toggles to install/uninstall the context-menu integration for the current OS (see §5). *(v0.3)*
 - UI languages: English and Indonesian; "System" (default) picks Indonesian when the OS language starts with `id`.
@@ -219,7 +234,7 @@ Human output lists each processed file with sizes; unsupported (non-image) files
 ### 4.3 Quick mode (context-menu launch)
 
 - Triggered when the app binary receives paths as arguments: `<app> --compress <PATH>...`.
-- Uses the **last saved settings** from the GUI (no prompts).
+- Uses the **last saved settings** from the GUI, including the mode (no prompts). If they say `resize` without any bound, the window shows an error.
 - Shows a small always-on-top window (label `quick`): progress bar, current file, cancel button; on finish shows the summary + "Open folder" / "Open app" and auto-closes after 10 s unless the user interacts with it (any click or key press cancels the countdown).
 - If the main window is already running a job, the quick window waits and starts as soon as it is free.
 - Batches that arrive while a quick job runs are processed right after it, in the same window.
@@ -334,10 +349,11 @@ inputs ──► scan ──► detect ──► plan ──► execute (paralle
 
 ```rust
 pub struct Options {
+    pub mode: Mode,                    // Both | Compress | Resize
     pub quality: Quality,              // 1..=100
     pub output_format: OutputFormat,   // Same | Jpeg | Png | Webp | Avif
     pub recursive: bool,
-    pub resize: Option<Resize>,        // max_width / max_height
+    pub resize: Resize,                // max_width / max_height, both optional
     pub keep_metadata: bool,
     pub out_dir_name: String,
     pub on_conflict: ConflictPolicy,   // Overwrite | Skip | Rename
@@ -347,6 +363,9 @@ pub struct Options {
 
 pub fn scan(inputs: &[PathBuf], opts: &Options) -> Result<Vec<Discovered>, CoreError>;
 pub fn plan(found: Vec<Discovered>, opts: &Options, exists: &dyn Fn(&Path) -> bool) -> Plan;
+impl Plan {
+    pub fn apply_resize_overrides(&mut self, overrides: &[ResizeOverride], opts: &Options);
+}
 pub fn execute(
     plan: &Plan,
     opts: &Options,
@@ -515,5 +534,6 @@ No paid signing before v1.0. The macOS app is ad-hoc signed (`signingIdentity: "
 | D-12 | NSIS installer registers the Windows context menu automatically; other platforms opt in from the GUI | Accepted (2026-11-12) |
 | D-13 | macOS decodes HEIC/AVIF with the system ImageIO framework instead of bundling libheif/dav1d | Accepted (2026-11-17) |
 | D-14 | Release codecs: Windows links libheif/dav1d statically (vcpkg); Linux compiles libheif in (`heic-embedded`) and links distro dav1d/libde265 | Accepted (2026-11-17) |
+| D-15 | Modes `both`/`compress`/`resize`; `both` is the default so existing settings and commands behave as before. Resize-only uses fixed quality 95 (PNG lossless) | Accepted (2026-12-26) |
 
 Larger decisions get an ADR in `docs/adr/NNNN-short-title.md` (Context · Decision · Consequences).

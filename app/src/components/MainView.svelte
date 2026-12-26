@@ -3,6 +3,7 @@
   import { open } from "@tauri-apps/plugin-dialog";
   import { revealItemInDir } from "@tauri-apps/plugin-opener";
   import { onDestroy, onMount } from "svelte";
+  import { hasBounds, parsePixels, validBounds, type Resize } from "../lib/api";
   import { displayPath, humanBytes, percentChange } from "../lib/format";
   import { t } from "../lib/i18n.svelte";
   import { Job } from "../lib/job.svelte";
@@ -14,11 +15,28 @@
 
   const job = new Job();
   let inputs = $state<string[]>([]);
+  /** Per-input bounds, keyed by path; they replace the size from the settings panel. */
+  let sizes = $state<Record<string, Resize>>({});
   let dragging = $state(false);
   let unlistenDrop: (() => void) | null = null;
 
   const running = $derived(job.phase === "running");
-  const canStart = $derived(inputs.length > 0 && !running && !settings.invalid);
+  const mode = $derived(settings.value?.options.mode ?? "both");
+  const canResize = $derived(mode !== "compress");
+  const overrides = $derived(
+    canResize ? inputs.filter((p) => hasBounds(sizes[p])).map((path) => ({ path, resize: { ...sizes[path] } })) : [],
+  );
+  const anyBounds = $derived(hasBounds(settings.value?.options.resize) || overrides.length > 0);
+  const needsSize = $derived(mode === "resize" && !anyBounds);
+  const canStart = $derived(
+    inputs.length > 0 &&
+      !running &&
+      !settings.invalid &&
+      !needsSize &&
+      overrides.every((o) => validBounds(o.resize)),
+  );
+  // Without any size, "both" only compresses; the button says what will really happen.
+  const action = $derived(mode === "both" && !anyBounds ? "compress" : mode);
   const outDir = $derived(settings.value?.options.out_dir_name ?? "compressed");
 
   function addPaths(paths: string[]) {
@@ -42,9 +60,29 @@
     if (picked) addPaths(Array.isArray(picked) ? picked : [picked]);
   }
 
+  function setSize(path: string, key: keyof Resize, raw: string) {
+    sizes[path] = { ...sizes[path], [key]: parsePixels(raw) };
+  }
+
+  /** The settings value applies only while the item has no size of its own. */
+  function sizePlaceholder(path: string, key: keyof Resize, label: string): string {
+    const inherited = hasBounds(sizes[path]) ? null : settings.value?.options.resize[key];
+    return inherited ? String(inherited) : label;
+  }
+
+  function removeInput(path: string) {
+    inputs = inputs.filter((p) => p !== path);
+    delete sizes[path];
+  }
+
+  function clearInputs() {
+    inputs = [];
+    sizes = {};
+  }
+
   async function start() {
     if (!settings.value || !canStart) return;
-    await job.start([...inputs], $state.snapshot(settings.value.options));
+    await job.start([...inputs], $state.snapshot(settings.value.options), overrides);
   }
 
   function openOutput() {
@@ -68,6 +106,19 @@
     job.dispose();
   });
 </script>
+
+{#snippet sizeField(path: string, key: keyof Resize, label: string)}
+  <input
+    type="number"
+    min="1"
+    disabled={running}
+    placeholder={sizePlaceholder(path, key, label)}
+    aria-label={t("inputs.sizeFor", { field: label, path })}
+    aria-invalid={(sizes[path]?.[key] ?? 1) < 1}
+    value={sizes[path]?.[key] ?? ""}
+    oninput={(e) => setSize(path, key, e.currentTarget.value)}
+  />
+{/snippet}
 
 <div class="layout">
   <main>
@@ -95,20 +146,28 @@
       <div class="inputs">
         <div class="inputs-head">
           <span class="muted">{t("inputs.count", { n: inputs.length })}</span>
-          <button type="button" class="ghost" onclick={() => (inputs = [])} disabled={running}>
+          <button type="button" class="ghost" onclick={clearInputs} disabled={running}>
             {t("inputs.clear")}
           </button>
         </div>
-        <ul class="chips">
+        {#if canResize}
+          <p class="muted size-hint">{t("inputs.sizeHint")}</p>
+        {/if}
+        <ul class="chips" class:sized={canResize}>
           {#each inputs as path (path)}
             <li title={path}>
               <span>{displayPath(path, [])}</span>
+              {#if canResize}
+                {@render sizeField(path, "max_width", t("settings.width"))}
+                <i class="muted">×</i>
+                {@render sizeField(path, "max_height", t("settings.height"))}
+              {/if}
               <button
                 type="button"
                 class="ghost"
                 aria-label={`${t("inputs.remove")} ${path}`}
                 disabled={running}
-                onclick={() => (inputs = inputs.filter((p) => p !== path))}>×</button
+                onclick={() => removeInput(path)}>×</button
               >
             </li>
           {/each}
@@ -165,14 +224,14 @@
           <button type="button" onclick={() => job.cancel()}>{t("action.cancel")}</button>
         {:else}
           <button type="button" class="primary" disabled={!canStart} onclick={start}>
-            {t("action.compress")}
+            {t(`action.${action}`)}
           </button>
         {/if}
       </div>
     </footer>
   </main>
 
-  <SettingsPanel disabled={running} />
+  <SettingsPanel disabled={running} {needsSize} />
 </div>
 
 <style>
@@ -283,6 +342,33 @@
     padding: 0 6px;
     font-size: 15px;
     line-height: 1;
+  }
+
+  .size-hint {
+    margin: 0;
+    font-size: 12px;
+  }
+
+  .chips.sized {
+    flex-direction: column;
+    flex-wrap: nowrap;
+    max-height: 132px;
+  }
+
+  .chips.sized li {
+    flex-shrink: 0;
+    max-width: none;
+    gap: 6px;
+    border-radius: 8px;
+  }
+
+  .chips.sized span {
+    flex: 1;
+  }
+
+  .chips.sized input {
+    width: 84px;
+    padding: 2px 6px;
   }
 
   .results {

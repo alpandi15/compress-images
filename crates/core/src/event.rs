@@ -27,6 +27,13 @@ impl std::fmt::Display for SkipReason {
     }
 }
 
+/// Dimensions before and after downscaling, as `(width, height)` of the upright image.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct Resized {
+    pub from: (u32, u32),
+    pub to: (u32, u32),
+}
+
 /// Final state of one planned file (SPEC §3.11).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
@@ -34,8 +41,10 @@ pub enum Outcome {
     Compressed {
         before: u64,
         after: u64,
-        /// Only possible when the format was converted; see the never-larger rule.
+        /// Only possible when the format was converted or the image resized; see the never-larger rule.
         larger_than_source: bool,
+        /// Set when the image was downscaled.
+        resized: Option<Resized>,
     },
     KeptOriginal {
         size: u64,

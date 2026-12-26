@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use crate::detect::ImageKind;
 use crate::event::SkipReason;
-use crate::options::{ConflictPolicy, Options, OutputFormat};
+use crate::options::{ConflictPolicy, Mode, Options, OutputFormat, Resize, ResizeOverride};
 use crate::scan::Discovered;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -24,6 +24,8 @@ pub struct PlanItem {
     /// `Some` whenever the item has a destination (encode, or skipped because it exists).
     pub output_kind: Option<ImageKind>,
     pub destination: Option<PathBuf>,
+    /// Bounds for this file; empty = keep the original dimensions.
+    pub resize: Resize,
     pub action: Action,
 }
 
@@ -38,6 +40,23 @@ impl Plan {
             .iter()
             .filter(|i| i.action == Action::Encode)
             .count()
+    }
+
+    /// Applies per-file bounds. An override also covers everything below its path; the most
+    /// specific one wins. Paths must be canonical (see [`crate::resolve_overrides`]).
+    pub fn apply_resize_overrides(&mut self, overrides: &[ResizeOverride], opts: &Options) {
+        if opts.mode == Mode::Compress {
+            return;
+        }
+        for item in &mut self.items {
+            let best = overrides
+                .iter()
+                .filter(|o| item.source.starts_with(&o.path))
+                .max_by_key(|o| o.path.components().count());
+            if let Some(o) = best {
+                item.resize = o.resize;
+            }
+        }
     }
 }
 
@@ -69,6 +88,10 @@ pub fn plan(mut found: Vec<Discovered>, opts: &Options, exists: &dyn Fn(&Path) -
     // Windows filesystems are case-insensitive by default.
     let mut taken: HashSet<String> = HashSet::new();
     let mut items = Vec::with_capacity(found.len());
+    let resize = match opts.mode {
+        Mode::Compress => Resize::default(),
+        Mode::Both | Mode::Resize => opts.resize,
+    };
 
     for d in found {
         // Out-of-scope files get no destination and don't reserve a name.
@@ -84,6 +107,7 @@ pub fn plan(mut found: Vec<Discovered>, opts: &Options, exists: &dyn Fn(&Path) -
                 input_kind: d.kind,
                 output_kind: None,
                 destination: None,
+                resize: Resize::default(),
                 action: Action::Skip(reason),
             });
             continue;
@@ -147,6 +171,7 @@ pub fn plan(mut found: Vec<Discovered>, opts: &Options, exists: &dyn Fn(&Path) -
             input_kind: Some(kind),
             output_kind: Some(out),
             destination: Some(dest),
+            resize,
             action,
         });
     }
@@ -490,5 +515,48 @@ mod tests {
         let mut b = a.clone();
         b.reverse();
         assert_eq!(plan(a, &opts, &never), plan(b, &opts, &never));
+    }
+
+    fn width(w: u32) -> Resize {
+        Resize {
+            max_width: Some(w),
+            max_height: None,
+        }
+    }
+
+    fn resize_plan(mode: Mode) -> Vec<Resize> {
+        let opts = Options {
+            mode,
+            resize: width(1000),
+            ..Options::default()
+        };
+        let mut p = plan(
+            vec![
+                disc("/r", "a.jpg", Some(ImageKind::Jpeg)),
+                disc("/r", "sub/b.jpg", Some(ImageKind::Jpeg)),
+                disc("/r", "sub/c.jpg", Some(ImageKind::Jpeg)),
+                disc("/r", "sub2/d.jpg", Some(ImageKind::Jpeg)),
+            ],
+            &opts,
+            &never,
+        );
+        let over = |path: &str, w| ResizeOverride {
+            path: path.into(),
+            resize: width(w),
+        };
+        p.apply_resize_overrides(&[over("/r/sub/b.jpg", 10), over("/r/sub", 20)], &opts);
+        p.items.iter().map(|i| i.resize).collect()
+    }
+
+    #[test]
+    fn most_specific_resize_override_wins() {
+        let expected = [width(1000), width(10), width(20), width(1000)];
+        assert_eq!(resize_plan(Mode::Both), expected);
+        assert_eq!(resize_plan(Mode::Resize), expected);
+    }
+
+    #[test]
+    fn compress_mode_ignores_all_bounds() {
+        assert_eq!(resize_plan(Mode::Compress), [Resize::default(); 4]);
     }
 }

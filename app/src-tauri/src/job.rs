@@ -5,7 +5,10 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use compress_core::{execute, plan, scan, Action, Event, Options, SkipReason};
+use compress_core::{
+    execute, plan, resolve_overrides, scan, Action, Event, Mode, Options, ResizeOverride,
+    SkipReason,
+};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager};
 
@@ -52,8 +55,9 @@ impl JobManager {
         target: String,
         paths: Vec<PathBuf>,
         opts: Options,
+        overrides: Vec<ResizeOverride>,
     ) -> Result<(), String> {
-        opts.validate().map_err(|e| e.to_string())?;
+        validate(&opts, &overrides)?;
         if paths.is_empty() {
             return Err("nothing to compress".into());
         }
@@ -73,7 +77,7 @@ impl JobManager {
 
         tracing::debug!(target_window = %target, inputs = paths.len(), "job starting");
         std::thread::spawn(move || {
-            run(&app, &target, &paths, &opts, &flag);
+            run(&app, &target, &paths, &opts, &overrides, &flag);
             tracing::debug!(target_window = %target, "job finished");
             let finished = app
                 .state::<JobManager>()
@@ -125,7 +129,28 @@ impl JobManager {
     }
 }
 
-fn run(app: &AppHandle, target: &str, paths: &[PathBuf], opts: &Options, cancel: &AtomicBool) {
+fn validate(opts: &Options, overrides: &[ResizeOverride]) -> Result<(), String> {
+    opts.validate().map_err(|e| e.to_string())?;
+    for o in overrides {
+        o.resize.validate().map_err(|e| e.to_string())?;
+    }
+    if opts.mode == Mode::Resize
+        && opts.resize.is_noop()
+        && overrides.iter().all(|o| o.resize.is_noop())
+    {
+        return Err("set a maximum width or height to resize".into());
+    }
+    Ok(())
+}
+
+fn run(
+    app: &AppHandle,
+    target: &str,
+    paths: &[PathBuf],
+    opts: &Options,
+    overrides: &[ResizeOverride],
+    cancel: &AtomicBool,
+) {
     let send = |m: JobMessage| {
         if let Err(e) = app.emit_to(target, JOB_EVENT, m) {
             tracing::warn!("failed to emit job event: {e}");
@@ -140,7 +165,8 @@ fn run(app: &AppHandle, target: &str, paths: &[PathBuf], opts: &Options, cancel:
         });
     }
 
-    let plan = plan(report.files, opts, &|p| p.exists());
+    let mut plan = plan(report.files, opts, &|p| p.exists());
+    plan.apply_resize_overrides(&resolve_overrides(overrides), opts);
     send(JobMessage::Planned {
         items: plan
             .items
@@ -165,4 +191,38 @@ fn run(app: &AppHandle, target: &str, paths: &[PathBuf], opts: &Options, cancel:
     execute(&plan, opts, cancel, &|event| {
         send(JobMessage::Core { event })
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use compress_core::Resize;
+
+    fn over(max_width: Option<u32>) -> ResizeOverride {
+        ResizeOverride {
+            path: "/a.jpg".into(),
+            resize: Resize {
+                max_width,
+                max_height: None,
+            },
+        }
+    }
+
+    #[test]
+    fn resize_mode_needs_some_bound() {
+        let mut opts = Options {
+            mode: Mode::Resize,
+            ..Options::default()
+        };
+        assert!(validate(&opts, &[]).is_err());
+        assert!(validate(&opts, &[over(None)]).is_err());
+        assert!(validate(&opts, &[over(Some(100))]).is_ok());
+        opts.resize.max_height = Some(100);
+        assert!(validate(&opts, &[]).is_ok());
+    }
+
+    #[test]
+    fn zero_override_is_rejected() {
+        assert!(validate(&Options::default(), &[over(Some(0))]).is_err());
+    }
 }
